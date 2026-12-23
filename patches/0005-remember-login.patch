@@ -1,0 +1,501 @@
+Subject: [PATCH 5/5] Add opt-in NetEase session storage using the desktop Secret Service
+Modified: 2026-12-23 by 1aStlY with Codex
+License: GPL-3.0-only
+Base: MeloX-Third/MeloX-Linux a9879162592bb86398d440a6956e0e64a78e51b2
+
+diff --git a/desktop/src/desktopMain/kotlin/melox/Main.kt b/desktop/src/desktopMain/kotlin/melox/Main.kt
+--- a/desktop/src/desktopMain/kotlin/melox/Main.kt
++++ b/desktop/src/desktopMain/kotlin/melox/Main.kt
+@@ -49,8 +49,9 @@
+     }
+ 
+     try {
+         melox.settings.MeloXSettingsPreferences.initializeCritical()
++        melox.account.LinuxNeteaseLogin.initialize()
+         val workArea = runCatching {
+             java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds.let {
+                 DesktopShellSize(it.width.toFloat(), it.height.toFloat())
+             }
+diff --git a/shared/src/commonMain/kotlin/melox/account/NeteaseSessionStore.kt b/shared/src/commonMain/kotlin/melox/account/NeteaseSessionStore.kt
+--- a/shared/src/commonMain/kotlin/melox/account/NeteaseSessionStore.kt
++++ b/shared/src/commonMain/kotlin/melox/account/NeteaseSessionStore.kt
+@@ -53,8 +53,9 @@
+             if (persist) {
+                 melox.recommendation.LocalRecommendationStore.clearPersonalization()
+                 melox.recommendation.LocalRecommendationEngine.stop()
+                 preferences.putString(KEY_COOKIE, normalized)
++                loginMemory?.invoke(normalized)
+                 cookie = normalized
+                 profile = account
+                 mutableRevision.value++
+                 rememberVerifiedLibraryUser(account.userId, normalized, mutableRevision.value)
+@@ -106,8 +107,9 @@
+         forgetVerifiedLibraryUser()
+         melox.recommendation.LocalRecommendationStore.clearPersonalization()
+         melox.recommendation.LocalRecommendationEngine.stop()
+         preferences.remove(KEY_COOKIE)
++        loginMemory?.invoke(null)
+         cookie = ""
+         profile = null
+         errorMessage = null
+         clearDesktopCookieJar()
+@@ -146,8 +148,18 @@
+                 revision == mutableRevision.value && verified.revision == revision &&
+                     verified.cookie == cookie && cookie == readCookie()
+             }
+         }
++        // Only the desktop application binds a keyring. Tests and other providers stay independent.
++        @Volatile private var loginMemory: ((String?) -> Unit)? = null
++
++        internal fun bindLoginMemory(restored: String?, onChange: (String?) -> Unit) {
++            if (restored != null && containsMusicU(restored)) {
++                encryptedPreferences(PREFERENCES_NAME).putString(KEY_COOKIE, restored)
++            }
++            loginMemory = onChange
++        }
++
+         private const val PREFERENCES_NAME = "netease_session"
+         private const val KEY_COOKIE = "cookie_header"
+ 
+         private fun encryptedPreferences(name: String) =
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/desktop/NeteaseQrLoginPane.kt b/desktop/src/desktopMain/kotlin/melox/ui/desktop/NeteaseQrLoginPane.kt
+--- a/desktop/src/desktopMain/kotlin/melox/ui/desktop/NeteaseQrLoginPane.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/desktop/NeteaseQrLoginPane.kt
+@@ -55,8 +55,7 @@
+         } else {
+             DesktopSettingsButton(desktopPlatformString("qr_refresh"),
+                 Modifier.heightIn(min = 32.dp).testTag("netease-qr-refresh")) { attempt++ }
+         }
+-        Text(desktopPlatformString("qr_session_hint"), fontSize = 12.sp,
+-            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
++        melox.ui.screens.RememberNeteaseLogin("login-remember-netease")
+     }
+ }
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/screens/SettingsScreen.kt b/desktop/src/desktopMain/kotlin/melox/ui/screens/SettingsScreen.kt
+--- a/desktop/src/desktopMain/kotlin/melox/ui/screens/SettingsScreen.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/screens/SettingsScreen.kt
+@@ -585,8 +585,9 @@
+ 
+ @Composable
+ private fun GeneralSettings() {
+     SettingsGlassGroup {
++        RememberNeteaseLogin("settings-remember-netease")
+         val languages = listOf("system" to melox.ui.desktop.desktopPlatformString("language_system"),
+             "zh-CN" to "简体中文", "zh-TW" to "繁體中文", "en-US" to "English", "ja-JP" to "日本語", "tr" to "Türkçe")
+         Box(Modifier.testTag("application_language")) {
+             MeloXSettingsDropdown(melox.ui.desktop.desktopPlatformString("language_title"), MeloXAppLanguage.selectedTag,
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopStrings.kt b/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopStrings.kt
+--- a/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopStrings.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopStrings.kt
+@@ -129,9 +129,8 @@
+         "qr_verifying" -> if (chinese) "正在验证网易云账号…" else "Verifying your NetEase account…"
+         "qr_error" -> if (chinese) "无法打开登录窗口，请检查 WebKitGTK 和网络连接。" else "Could not open the sign-in window. Check WebKitGTK and your connection."
+         "qr_profile_error" -> if (chinese) "官网已授权，但未能验证账号。请稍后重试。" else "The portal confirmed sign-in, but account verification failed. Try again later."
+         "qr_refresh" -> if (chinese) "重新打开登录窗口" else "Reopen sign-in window"
+-        "qr_session_hint" -> if (chinese) "登录仅在本次运行期间有效，退出 MeloX 后需重新登录。" else "Sign in again after quitting MeloX on Linux."
+         "login_phone" -> if (chinese) "手机号" else "Phone"
+         "login_client_cookie" -> if (chinese) "本机客户端" else "Client Cookie"
+         "login_send_code" -> if (chinese) "获取验证码" else "Send Code"
+         "login_client_message" -> if (chinese) "读取当前 Windows 用户的网易云音乐客户端 Cookie，验证后用于 MeloX 登录。"
+diff --git a/shared/src/desktopMain/kotlin/melox/account/LinuxNeteaseLogin.kt b/shared/src/desktopMain/kotlin/melox/account/LinuxNeteaseLogin.kt
+new file mode 100644
+--- /dev/null
++++ b/shared/src/desktopMain/kotlin/melox/account/LinuxNeteaseLogin.kt
+@@ -0,0 +1,141 @@
++package melox.account
++
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import java.util.UUID
++import java.util.concurrent.Executors
++import java.util.concurrent.TimeUnit
++import melox.platform.MeloXPreferences
++import melox.platform.getPreferences
++import melox.platform.logInfo
++import melox.account.LinuxNeteaseLogin.Status as State
++
++/** Opt-in, only installed by the Linux desktop entry point. Other providers stay unchanged. */
++object LinuxNeteaseLogin {
++    enum class Status { Off, Ready, Saving, Saved, Unavailable, RemovalPending }
++    val supported = System.getProperty("os.name", "").equals("Linux", ignoreCase = true)
++    private var keeper: LoginKeeper? = null
++    val enabled get() = keeper?.enabled == true
++    val status get() = keeper?.status ?: Status.Off
++
++    fun initialize() {
++        if (!supported || keeper != null) return
++        val prefs = getPreferences("melox_login_options")
++        val service = LoginKeeper(prefs, SecretServiceBridge)
++        keeper = service
++        Runtime.getRuntime().addShutdownHook(Thread({ service.finish() }, "MeloX-keyring-shutdown"))
++        val restored = service.restore()
++        NeteaseSessionStore.bindLoginMemory(restored, service::accountChanged)
++        if (restored != null) logInfo("MeloXLoginMemory", "Restored saved sign-in from the system keyring")
++    }
++
++    fun select(remember: Boolean) {
++        keeper?.select(remember, NeteaseSessionStore.readCookie().takeIf { it.isNotBlank() })
++    }
++
++}
++
++internal interface SessionKeyring {
++    fun read(profile: String): String?
++    fun store(profile: String, value: String)
++    fun delete(profile: String)
++}
++
++/** Options contain only an opt-in flag, a random lookup ID and a recovery marker. */
++internal class LoginKeeper(
++    private val prefs: MeloXPreferences,
++    private val keyring: SessionKeyring,
++) {
++    private val executor = Executors.newSingleThreadExecutor { job ->
++        Thread(job, "MeloX-keyring").apply { isDaemon = true }
++    }
++    private val profile = prefs.getString("profile", null)?.takeIf {
++        runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false)
++    } ?: UUID.randomUUID().toString()
++    private var generation = 0L
++    var enabled by mutableStateOf(prefs.getBoolean("enabled", false))
++        private set
++    var status by mutableStateOf(if (enabled) State.Ready else State.Off)
++        private set
++
++    /** Called once before the UI starts. Never re-import after logout, even if deletion was interrupted. */
++    fun restore(): String? {
++        val old = prefs.getString("state", "empty")
++        if (old == "empty") return null
++        if (old != "active" || !enabled) {
++            accountChanged(null)
++            return null
++        }
++        return try {
++            val cached = keyring.read(profile)
++            if (cached == null) {
++                prefs.putString("state", "empty")
++                null
++            } else if (NeteaseSessionStore.containsMusicU(cached) && cached.none { it == '\u0000' || it == '\r' || it == '\n' }) {
++                status = State.Saved
++                cached
++            } else {
++                accountChanged(null)
++                null
++            }
++        } catch (_: Exception) {
++            status = State.Unavailable
++            null
++        }
++    }
++
++    @Synchronized
++    fun select(on: Boolean, live: String?) {
++        if (enabled == on && status !in setOf(State.Unavailable, State.RemovalPending)) return
++        enabled = on
++        accountChanged(live)
++    }
++
++    @Synchronized
++    fun accountChanged(live: String?) {
++        val value = live?.takeIf { enabled && NeteaseSessionStore.containsMusicU(it) }
++        val erase = value == null
++        val needed = !erase || prefs.getString("state", "empty") != "empty"
++        val request = ++generation
++        // Record an invalid state BEFORE overwriting or deleting an account. A crash
++        // or a locked keyring must never restore a previously signed-out session.
++        try {
++            prefs.putValues(mapOf("enabled" to enabled.toString(), "profile" to profile,
++                "state" to if (needed) "pending" else "empty"))
++        } catch (_: Exception) {
++            status = if (erase) State.RemovalPending else State.Unavailable
++            if (erase && needed) executor.execute { runCatching { keyring.delete(profile) } }
++            return
++        }
++        if (!needed) {
++            status = if (enabled) State.Ready else State.Off
++            return
++        }
++        status = State.Saving
++        executor.execute {
++            val ok = runCatching {
++                if (value == null) keyring.delete(profile) else keyring.store(profile, value)
++            }.isSuccess
++            synchronized(this) {
++                if (generation != request) return@synchronized
++                val committed = ok && runCatching {
++                    prefs.putString("state", if (erase) "empty" else "active")
++                }.isSuccess
++                status = when {
++                    !committed && erase -> State.RemovalPending
++                    !committed -> State.Unavailable
++                    erase && !enabled -> State.Off
++                    erase -> State.Ready
++                    else -> State.Saved
++                }
++                if (committed && !erase) logInfo("MeloXLoginMemory", "Saved verified sign-in to the system keyring")
++            }
++        }
++    }
++
++    fun finish() {
++        executor.shutdown()
++        runCatching { executor.awaitTermination(5, TimeUnit.SECONDS) }
++    }
++}
+diff --git a/shared/src/desktopMain/kotlin/melox/account/SecretServiceBridge.kt b/shared/src/desktopMain/kotlin/melox/account/SecretServiceBridge.kt
+new file mode 100644
+--- /dev/null
++++ b/shared/src/desktopMain/kotlin/melox/account/SecretServiceBridge.kt
+@@ -0,0 +1,41 @@
++package melox.account
++
++import java.util.concurrent.TimeUnit
++
++/** No secrets in process arguments, environment, or diagnostics. */
++internal object SecretServiceBridge : SessionKeyring {
++    private val source by lazy {
++        checkNotNull(javaClass.getResourceAsStream("/melox/netease_keyring.py"))
++            .bufferedReader(Charsets.UTF_8).use { it.readText() }
++    }
++
++    override fun read(profile: String) = invoke("read", profile)
++    override fun store(profile: String, value: String) { invoke("store", profile, value) }
++    override fun delete(profile: String) { invoke("delete", profile) }
++
++    private fun invoke(action: String, profile: String, value: String? = null): String? {
++        val child = ProcessBuilder("/usr/bin/python3", "-I", "-c", source, action, profile)
++            .redirectError(ProcessBuilder.Redirect.DISCARD).start()
++        try {
++            child.outputStream.use { pipe ->
++                if (value != null) {
++                    val bytes = value.toByteArray(Charsets.UTF_8)
++                    try {
++                        require(bytes.size in 1..16_384)
++                        pipe.write(bytes)
++                    } finally { bytes.fill(0) }
++                }
++            }
++            // The helper also bounds its own lifetime, including writes to the pipe.
++            val data = child.inputStream.use { it.readNBytes(16_385) }
++            try {
++                check(child.waitFor(5, TimeUnit.SECONDS))
++                if (action == "read" && child.exitValue() == 4) return null
++                check(child.exitValue() == 0 && data.size <= 16_384) { "System keyring unavailable" }
++                return if (action == "read") data.decodeToString(throwOnInvalidSequence = true) else null
++            } finally { data.fill(0) }
++        } finally {
++            if (child.isAlive) child.destroyForcibly()
++        }
++    }
++}
+diff --git a/shared/src/desktopMain/resources/melox/netease_keyring.py b/shared/src/desktopMain/resources/melox/netease_keyring.py
+new file mode 100644
+--- /dev/null
++++ b/shared/src/desktopMain/resources/melox/netease_keyring.py
+@@ -0,0 +1,71 @@
++"""Restricted libsecret bridge. Accept one opaque value on a private pipe only."""
++import signal
++import sys
++import uuid
++
++signal.alarm(4)
++
++
++def run():
++    import gi
++    gi.require_version("Secret", "1")
++    from gi.repository import Secret
++
++    operation, profile = sys.argv[1:]
++    if operation not in ("store", "read", "delete") or str(uuid.UUID(profile)) != profile:
++        return 2
++    service = Secret.Service.get_sync(Secret.ServiceFlags.OPEN_SESSION, None)
++    flags = Secret.CollectionFlags.NONE
++    target = Secret.Collection.for_alias_sync(service, Secret.COLLECTION_DEFAULT, flags, None)
++    if not target or target.get_locked():
++        return 3
++    session = Secret.Collection.for_alias_sync(service, Secret.COLLECTION_SESSION, flags, None)
++    if session and session.get_object_path() == target.get_object_path():
++        return 3
++
++    # Attributes are public metadata. Keep all login data inside the secret.
++    schema = Secret.Schema.new("io.github.MeloX.Linux.NeteaseSession",
++                               Secret.SchemaFlags.NONE, {"profile": Secret.SchemaAttributeType.STRING})
++    attrs = {"profile": profile}
++
++    def find():
++        return target.search_sync(schema, attrs, Secret.SearchFlags.ALL, None)
++
++    def read():
++        items = find()
++        if not items:
++            return None
++        if len(items) != 1 or items[0].get_locked():
++            raise RuntimeError()
++        items[0].load_secret_sync(None)
++        return items[0].get_secret().get_text()
++
++    if operation == "delete":
++        for item in find():
++            if item.get_locked() or not item.delete_sync(None):
++                return 3
++        return 3 if find() else 0
++    if operation == "store":
++        raw = sys.stdin.buffer.read(16385)
++        if not (0 < len(raw) <= 16384) or any(v in raw for v in (0, 10, 13)):
++            return 2
++        value = raw.decode("utf-8")
++        if not Secret.password_store_sync(schema, attrs, target.get_object_path(),
++                                          "MeloX · 网易云音乐", value, None):
++            return 3
++        return 0 if read() == value else 3
++    value = read()
++    if value is None:
++        return 4
++    data = value.encode("utf-8")
++    if not (0 < len(data) <= 16384) or any(v in data for v in (0, 10, 13)):
++        return 3
++    sys.stdout.buffer.write(data)
++    return 0
++
++
++try:
++    status = run()
++except Exception:
++    status = 3
++sys.exit(status)
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/screens/RememberNeteaseLogin.kt b/desktop/src/desktopMain/kotlin/melox/ui/screens/RememberNeteaseLogin.kt
+new file mode 100644
+--- /dev/null
++++ b/desktop/src/desktopMain/kotlin/melox/ui/screens/RememberNeteaseLogin.kt
+@@ -0,0 +1,30 @@
++package melox.ui.screens
++
++import androidx.compose.runtime.Composable
++import melox.account.LinuxNeteaseLogin
++import melox.account.LinuxNeteaseLogin.Status
++import melox.settings.MeloXAppLanguage
++
++@Composable
++internal fun RememberNeteaseLogin(tag: String) {
++    if (!LinuxNeteaseLogin.supported) return
++    val chinese = MeloXAppLanguage.locale.language == "zh"
++    val status = LinuxNeteaseLogin.status
++    val description = when (status) {
++        Status.Ready -> if (chinese) "登录凭据由系统密钥环保管。关闭此选项或退出登录会清除保存的凭据。"
++            else "The system keyring keeps your session. Turn this off or sign out to remove it."
++        Status.Saved -> if (chinese) "已保存到系统密钥环。关闭此选项或退出登录会清除保存的凭据。"
++            else "Saved in the system keyring. Turn this off or sign out to remove it."
++        Status.Off -> if (chinese) "仅本次运行有效。完全退出 MeloX 后需要重新登录。"
++            else "Sign in again after quitting MeloX."
++        Status.Saving -> if (chinese) "正在更新系统密钥环…" else "Updating the system keyring…"
++        Status.Unavailable -> if (chinese) "系统密钥环不可用。解锁后重新启用此选项或重启 MeloX。"
++            else "System keyring unavailable. Unlock it and re-enable this option or restart MeloX."
++        Status.RemovalPending -> if (chinese) "已停止恢复登录，密钥环解锁后请重启 MeloX 完成清除。"
++            else "Automatic sign-in stopped. Unlock the keyring and restart MeloX to finish removal."
++    }
++    SettingsExternalToggleRow(
++        if (chinese) "在这台电脑上记住网易云登录" else "Remember NetEase sign-in on this computer",
++        LinuxNeteaseLogin.enabled, tag, enabled = status != Status.Saving, subtitle = description,
++    ) { LinuxNeteaseLogin.select(it) }
++}
+diff --git a/shared/src/desktopTest/kotlin/melox/account/LinuxNeteaseLoginTest.kt b/shared/src/desktopTest/kotlin/melox/account/LinuxNeteaseLoginTest.kt
+new file mode 100644
+--- /dev/null
++++ b/shared/src/desktopTest/kotlin/melox/account/LinuxNeteaseLoginTest.kt
+@@ -0,0 +1,94 @@
++package melox.account
++
++import java.util.UUID
++import kotlin.test.*
++import melox.platform.getPreferences
++
++class LinuxNeteaseLoginTest {
++    private val options = getPreferences("test_login_options_" + UUID.randomUUID())
++    private val fake = object : SessionKeyring {
++        var stored: String? = null
++        var locked = false
++        override fun read(profile: String): String? { check(!locked); return stored }
++        override fun store(profile: String, value: String) { check(!locked); stored = value }
++        override fun delete(profile: String) { check(!locked); stored = null }
++    }
++    private fun instance() = LoginKeeper(options, fake)
++    private val example = "MUSIC_U=synthetic-only"
++    private fun save() {
++        val session = instance()
++        session.select(true, example)
++        session.finish()
++        assertEquals(LinuxNeteaseLogin.Status.Saved, session.status)
++    }
++
++    @Test fun optInRequiredAndNoCredentialInMetadata() {
++        val first = instance()
++        first.accountChanged(example)
++        first.finish()
++        assertNull(fake.stored)
++        save()
++        assertFalse(options.getString("profile", "")!!.contains("synthetic"))
++        assertEquals("active", options.getString("state", null))
++        assertEquals(example, instance().restore())
++    }
++
++    @Test fun remembersOnlyTheLastVerifiedAccountAndHonorsLogout() {
++        val memory = instance()
++        memory.select(true, null)
++        memory.accountChanged(example)
++        memory.accountChanged("MUSIC_U=second-mock")
++        memory.finish()
++        val next = instance()
++        assertEquals("MUSIC_U=second-mock", next.restore())
++        next.accountChanged(null)
++        next.finish()
++        assertNull(fake.stored)
++        assertNull(instance().restore())
++    }
++
++    @Test fun turningOffForgetsTheSavedLogin() {
++        save()
++        val memory = instance()
++        memory.select(false, example)
++        memory.finish()
++        assertFalse(instance().enabled)
++        assertNull(fake.stored)
++        assertNull(instance().restore())
++    }
++
++    @Test fun lockedDuringLogoutCannotRestorePreviousSession() {
++        save()
++        fake.locked = true
++        val memory = instance()
++        memory.accountChanged(null)
++        memory.finish()
++        assertEquals(LinuxNeteaseLogin.Status.RemovalPending, memory.status)
++        assertEquals("pending", options.getString("state", null))
++        fake.locked = false
++        val next = instance()
++        assertNull(next.restore())
++        next.finish()
++        assertNull(fake.stored)
++        assertNull(instance().restore())
++    }
++
++    @Test fun lockedAtStartupKeepsExistingLoginForALaterUnlock() {
++        save()
++        fake.locked = true
++        val memory = instance()
++        assertNull(memory.restore())
++        assertEquals(LinuxNeteaseLogin.Status.Unavailable, memory.status)
++        fake.locked = false
++        assertEquals(example, instance().restore())
++    }
++
++    @Test fun invalidSavedValuesAreNeverLoaded() {
++        save()
++        fake.stored = "malformed"
++        val memory = instance()
++        assertNull(memory.restore())
++        memory.finish()
++        assertNull(fake.stored)
++    }
++}

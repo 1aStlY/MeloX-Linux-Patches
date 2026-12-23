@@ -1,0 +1,443 @@
+Subject: [PATCH 2/5] Add adaptive desktop reading scales and ultrawide player layout
+Modified: 2026-12-23 by 1aStlY with Codex
+License: GPL-3.0-only
+Base: MeloX-Third/MeloX-Linux a9879162592bb86398d440a6956e0e64a78e51b2
+
+diff --git a/desktop/src/desktopMain/kotlin/melox/Main.kt b/desktop/src/desktopMain/kotlin/melox/Main.kt
+--- a/desktop/src/desktopMain/kotlin/melox/Main.kt
++++ b/desktop/src/desktopMain/kotlin/melox/Main.kt
+@@ -6,8 +6,9 @@
+ import androidx.compose.ui.window.WindowPosition
+ import androidx.compose.ui.window.application
+ import androidx.compose.ui.window.rememberWindowState
+ import melox.ui.MeloXApp
++import melox.ui.desktop.DesktopReadingScale
+ import melox.settings.DesktopShellGeometry
+ import melox.settings.DesktopShellLayoutMode
+ import melox.settings.DesktopShellLayoutPreference
+ import melox.settings.DesktopShellSize
+@@ -53,9 +54,10 @@
+             java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds.let {
+                 DesktopShellSize(it.width.toFloat(), it.height.toFloat())
+             }
+         }.getOrNull()
+-        val launchSize = DesktopShellGeometry.initialSize(DesktopShellLayoutPreference.mode, workArea)
++        DesktopReadingScale.load()
++        val launchSize = DesktopReadingScale.launchSize(DesktopShellLayoutPreference.mode, workArea, DesktopReadingScale.percent)
+         DesktopShellLayoutPreference.onWindowSize(launchSize, initial = true)
+         application {
+             androidx.compose.runtime.LaunchedEffect(Unit) {
+                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { melox.lan.MeloXLanRuntime.start() }
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/MeloXApp.kt b/desktop/src/desktopMain/kotlin/melox/ui/MeloXApp.kt
+--- a/desktop/src/desktopMain/kotlin/melox/ui/MeloXApp.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/MeloXApp.kt
+@@ -499,8 +499,9 @@
+                     alpha = 1f - .24f * p
+                 }) {
+                 CompositionLocalProvider(melox.ui.glass.LocalMeloXLayerBackdrop provides pageBackdrop) {
+                 CompositionLocalProvider(melox.ui.glass.LocalMeloXLayerBackdrop provides null) {
++                melox.ui.desktop.DesktopReadingContent {
+                 melox.ui.desktop.MeloXInterfaceLayout(
+                     hasMedia = hasMedia, selectedTab = selectedTab, source = selectedSource,
+                     libraryPage = desktopLibraryRoute.page,
+                     rootTabs = visibleTabs,
+@@ -566,8 +567,9 @@
+                 }
+                 }
+                 }
+                 }
++                }
+ 
+                 // ── Bottom chrome overlay (Android: aligned BottomCenter,
+                 // not inside a Column) ──
+                 if (!MeloXSettingsRuntime.desktopLayoutEnabled) Box(modifier = Modifier.align(Alignment.BottomCenter).zIndex(10f)) {
+@@ -607,11 +609,13 @@
+                     modifier = Modifier.fillMaxSize().padding(top = melox.ui.desktop.LocalMeloXCaptionInset.current).zIndex(15f),
+                     enter = slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it },
+                     exit = slideOutHorizontally(tween(300, easing = FastOutSlowInEasing)) { it },
+                 ) {
+-                    MessagesScreen(onBack = { messagesVisible = false }, onLogin = {
+-                        messagesVisible = false; selectedTab = AppTab.Settings; settingsRouteRequest = "NeteaseLogin"
+-                    })
++                    melox.ui.desktop.DesktopReadingContent {
++                        MessagesScreen(onBack = { messagesVisible = false }, onLogin = {
++                            messagesVisible = false; selectedTab = AppTab.Settings; settingsRouteRequest = "NeteaseLogin"
++                        })
++                    }
+                 }
+ 
+                 // ── Full player overlay (zIndex 20, Android lines 647–702) ──
+                 playerTransition.AnimatedVisibility(
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/desktop/DesktopShellLayoutControl.kt b/desktop/src/desktopMain/kotlin/melox/ui/desktop/DesktopShellLayoutControl.kt
+--- a/desktop/src/desktopMain/kotlin/melox/ui/desktop/DesktopShellLayoutControl.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/desktop/DesktopShellLayoutControl.kt
+@@ -51,8 +51,9 @@
+     val wide = MeloXSettingsRuntime.desktopLayoutEnabled
+     val insets = if (wide) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+     Column(Modifier.fillMaxWidth().then(insets), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+         if (wide) {
++            DesktopReadingControl()
+             DesktopSettingsPicker(copy.label, selected, choices, "setting-general_desktop_layout",
+                 onChange = DesktopShellLayoutPreference::select)
+         } else {
+             Text(copy.label, style = MaterialTheme.typography.bodyMedium)
+@@ -66,4 +67,45 @@
+         }
+         Text(copy.notice, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp)
+     }
+ }
++
++@Composable
++private fun DesktopReadingControl() {
++    val locale = MeloXAppLanguage.locale
++    val traditional = locale.script == "Hant" || locale.country in setOf("TW", "HK", "MO")
++    val title = when (locale.language) {
++        "zh" -> if (traditional) "介面縮放" else "界面缩放"
++        "ja" -> "表示倍率"
++        "tr" -> "Arayüz ölçeği"
++        else -> "Interface scale"
++    }
++    val selected = DesktopReadingScale.percent
++    val actual = LocalDesktopReadingPercent.current
++    val choices = DesktopReadingScale.choices.map { percent ->
++        val label = when (locale.language) {
++            "zh" -> when (percent) {
++                150 -> if (traditional) "舒適" else "舒适"
++                175 -> if (traditional) "遠距" else "远距"
++                else -> "原始"
++            }
++            "ja" -> when (percent) { 150 -> "標準拡大"; 175 -> "遠距離"; else -> "元の表示" }
++            "tr" -> when (percent) { 150 -> "Rahat"; 175 -> "Uzak"; else -> "Özgün" }
++            else -> when (percent) { 150 -> "Comfort"; 175 -> "Distance"; else -> "Original" }
++        }
++        percent to "$percent% · $label"
++    }
++    DesktopSettingsPicker(title, selected, choices,
++        "setting-${DesktopReadingScale.KEY}", onChange = DesktopReadingScale::select)
++    val hint = when (locale.language) {
++        "zh" -> if (traditional) {
++            if (actual < selected) "目前視窗套用 $actual%，放大視窗可提高倍率。" else "視窗較小時自動調低倍率。歌詞字級可在播放設定中單獨調整。"
++        } else {
++            if (actual < selected) "当前窗口使用 $actual%，放大窗口可提高倍率。" else "窗口较小时自动降低倍率。歌词字号可在播放设置中单独调整。"
++        }
++        "ja" -> "現在の倍率は $actual% です。歌詞のサイズは再生設定で変更できます。"
++        "tr" -> "Geçerli ölçek %$actual. Şarkı sözü boyutu çalma ayarlarından değiştirilebilir."
++        else -> if (actual < selected) "Using $actual% to fit this window. Enlarge it to increase the scale."
++                else "Smaller windows scale down automatically. Set lyric size separately in Playback."
++    }
++    Text(hint, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp)
++}
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopLyrics.kt b/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopLyrics.kt
+--- a/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopLyrics.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopLyrics.kt
+@@ -25,9 +25,10 @@
+     LaunchedEffect(active, lyrics) {
+         if (!active) lyrics.dismissShare()
+     }
+     BoxWithConstraints(Modifier.fillMaxSize()) {
+-        val fontSize = meloXDesktopLyricsFontSize(maxWidth.value, compact) * MeloXSettingsRuntime.lyricFontScale
++        val fontSize = meloXDesktopLyricsFontSize(maxWidth.value, compact,
++            smooth = DesktopReadingScale.adaptivePlayer) * MeloXSettingsRuntime.lyricFontScale
+         val focus = if (compact) .25f
+             else focusOffset?.let { it / maxHeight.value.coerceAtLeast(1f) } ?: .5f
+         CompositionLocalProvider(LocalMeloXPlayerLyrics provides lyrics,
+             LocalMeloXLyricSurface provides MeloXLyricSurface(foreground = foreground,
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopNowPlaying.kt b/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopNowPlaying.kt
+--- a/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopNowPlaying.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopNowPlaying.kt
+@@ -66,9 +66,10 @@
+     val motionMs = if (MeloXSettingsRuntime.reduceMotion) 0 else 300
+     CompositionLocalProvider(LocalTextStyle provides TextStyle(fontFamily = MeloXDesktopTextFontFamily, color = Color.White)) {
+     BoxWithConstraints(Modifier.fillMaxSize().testTag("now-playing")
+         .meloXPlayerPullDown(page == DesktopPlayerPage.Artwork, onDismiss)) {
+-        val geometry = MeloXDesktopPlayerGeometry(maxWidth.value, maxHeight.value)
++        val geometry = MeloXDesktopPlayerGeometry(maxWidth.value, maxHeight.value,
++            fitWideScreen = DesktopReadingScale.adaptivePlayer)
+         val scale = geometry.scale
+         val playerX by animateFloatAsState(if (page == DesktopPlayerPage.Artwork) (maxWidth.value - geometry.playerWidth) / 2 else geometry.playerLeading,
+             tween(motionMs), label = "desktop-player-column-x")
+         Column(Modifier.offset(x = playerX.dp, y = geometry.chromeHeight.dp)
+@@ -109,9 +110,11 @@
+             .width((maxWidth.value - geometry.panelLeading - geometry.panelTrailing).coerceAtLeast(1f).dp)
+             .height((maxHeight.value - geometry.chromeHeight).coerceAtLeast(1f).dp).testTag("desktop-player-panel")) {
+             AnimatedContent(page, transitionSpec = { fadeIn(tween(motionMs)) togetherWith fadeOut(tween(motionMs)) }, label = "desktop-player-page") { destination ->
+                 when (destination) {
+-                    DesktopPlayerPage.Queue -> DesktopQueueInspector(true, prominent = true)
++                    DesktopPlayerPage.Queue -> DesktopReadingContent {
++                        DesktopQueueInspector(true, prominent = true)
++                    }
+                     DesktopPlayerPage.Lyrics -> Box(Modifier.padding(top = 40.dp)) {
+                         DesktopLyrics(track, Color.White, focusOffset = geometry.lyricsFocusOffset)
+                     }
+                     DesktopPlayerPage.Artwork -> Unit
+diff --git a/shared/src/commonMain/kotlin/melox/layout/MeloXDesktopGeometry.kt b/shared/src/commonMain/kotlin/melox/layout/MeloXDesktopGeometry.kt
+--- a/shared/src/commonMain/kotlin/melox/layout/MeloXDesktopGeometry.kt
++++ b/shared/src/commonMain/kotlin/melox/layout/MeloXDesktopGeometry.kt
+@@ -10,27 +10,41 @@
+     val count = max(((usable + spacing) / (minimum + spacing)).toInt(), 1)
+     return floor((usable - spacing * (count - 1)) / count).coerceAtLeast(1f)
+ }
+ 
+-/** Native LyricsSpecs uses discrete viewport breakpoints; compact is always 24. */
+-fun meloXDesktopLyricsFontSize(viewportWidth: Float, compact: Boolean): Float = when {
+-    compact || viewportWidth < 300 -> 24f
+-    viewportWidth < 528 -> 28f
+-    viewportWidth < 672 -> 38f
+-    viewportWidth < 760 -> 50f
+-    else -> 72f
++/** Compact inspectors retain their own scale. Interpolate full-player sizes only. */
++fun meloXDesktopLyricsFontSize(viewportWidth: Float, compact: Boolean, smooth: Boolean = false): Float {
++    if (compact || !viewportWidth.isFinite() || viewportWidth < 300f) return 24f
++    if (!smooth) return when {
++        viewportWidth < 528f -> 28f
++        viewportWidth < 672f -> 38f
++        viewportWidth < 760f -> 50f
++        else -> 72f
++    }
++    // The 1280 and 1600 windows have panels of width 582.4 and 728 dp.
++    // Retain those anchor sizes without the old 50 -> 72 jump at 760 dp.
++    return when {
++        viewportWidth < 450f -> 24f + (viewportWidth - 300f) * (6f / 150f)
++        viewportWidth < 582.4f -> 30f + (viewportWidth - 450f) * (8f / 132.4f)
++        viewportWidth < 728f -> 38f + (viewportWidth - 582.4f) * (12f / 145.6f)
++        viewportWidth < 1050f -> 50f + (viewportWidth - 728f) * (14f / 322f)
++        viewportWidth < 1340f -> 64f + (viewportWidth - 1050f) * (8f / 290f)
++        else -> 72f
++    }
+ }
+ 
+-data class MeloXDesktopPlayerGeometry(val width: Float, val height: Float) {
++data class MeloXDesktopPlayerGeometry(val width: Float, val height: Float, val fitWideScreen: Boolean = false) {
+     private val heightProgress = ((height - 600) / 168).coerceIn(0f, 1f)
+     val scale = min(max(height / 768, 1f), max(width / 1200, 1f))
+     val playerWidth = (320 + heightProgress * 102) * scale
+     val artworkSize = (214 + heightProgress * 94) * scale
+     val artworkTop = (54 - (600 - height).coerceIn(0f, 50f) + heightProgress * 60) * scale
+     val metadataTop = (70 + heightProgress * 10) * scale
+-    val playerLeading = max(width * .25f - playerWidth * .5f, 0f)
++    // Keep the text start fixed. Bring the artwork in on ultrawide displays.
++    private val contentWidth = if (fitWideScreen) min(width, height * 1.82f) else width
+     val panelLeading = width * .5f
+-    val panelTrailing = max(32f, width * .045f)
++    val playerLeading = max(panelLeading - contentWidth * .25f - playerWidth * .5f, 0f)
++    val panelTrailing = max(max(32f, width * .045f), if (fitWideScreen) panelLeading - height else 0f)
+     val chromeHeight = 48f
+     val lyricsTop = chromeHeight + 40f
+     val lyricsFocusOffset = max(chromeHeight + artworkTop + artworkSize * .5f - lyricsTop, 0f)
+ }
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/desktop/DesktopReadingScale.kt b/desktop/src/desktopMain/kotlin/melox/ui/desktop/DesktopReadingScale.kt
+new file mode 100644
+--- /dev/null
++++ b/desktop/src/desktopMain/kotlin/melox/ui/desktop/DesktopReadingScale.kt
+@@ -0,0 +1,80 @@
++package melox.ui.desktop
++
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.CompositionLocalProvider
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableIntStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.runtime.staticCompositionLocalOf
++import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.platform.LocalWindowInfo
++import androidx.compose.ui.unit.Density
++import melox.settings.DesktopShellGeometry
++import melox.settings.DesktopShellLayoutMode
++import melox.settings.DesktopShellSize
++import melox.settings.MeloXSettingsPreferences
++import melox.settings.MeloXSettingsRuntime
++import kotlin.math.floor
++
++/** Zoom belongs to the desktop pages. Window management and the player use native dp. */
++internal object DesktopReadingScale {
++    const val KEY = "general_desktop_reading_percent"
++    const val DEFAULT = 150
++    val choices = listOf(100, 150, 175)
++    var percent by mutableIntStateOf(100)
++        private set
++    val adaptivePlayer get() = percent != 100
++
++    fun load() {
++        percent = normalize(MeloXSettingsPreferences.int(KEY, DEFAULT))
++    }
++
++    fun normalize(value: Int) = value.takeIf { it in choices } ?: DEFAULT
++
++    fun select(value: Int) {
++        if (value !in choices || percent == value) return
++        MeloXSettingsPreferences.setInt(KEY, value)
++        percent = value
++    }
++
++    fun launchSize(mode: DesktopShellLayoutMode, workArea: DesktopShellSize?, requested: Int): DesktopShellSize {
++        val regular = DesktopShellGeometry.initialSize(mode, workArea)
++        if (requested == 100 || workArea == null || !workArea.widthDp.isFinite() || !workArea.heightDp.isFinite() ||
++            regular.widthDp < DesktopShellGeometry.WideMinWidthDp || workArea.widthDp < DesktopShellGeometry.WideMinWidthDp ||
++            workArea.heightDp < DesktopShellGeometry.WideMinHeightDp) return regular
++        val target = if (requested == 175) DesktopShellSize(1800f, 1120f) else DesktopShellSize(1600f, 1000f)
++        return DesktopShellSize(minOf(target.widthDp, workArea.widthDp), minOf(target.heightDp, workArea.heightDp))
++    }
++
++    // The desktop shell keeps its minimum usable area on a narrower display.
++    // Discrete steps avoid generating a new type scale on every pixel during a resize.
++    fun fittedPercent(requested: Int, widthDp: Float, heightDp: Float): Int {
++        if (!widthDp.isFinite() || !heightDp.isFinite() || widthDp <= 0f || heightDp <= 0f) return 100
++        val limit = minOf(widthDp / DesktopShellGeometry.WideMinWidthDp, (heightDp - 34f) / 600f)
++        return (floor(limit.coerceIn(1f, 1.75f) * 20f + .0001f).toInt() * 5).coerceAtMost(normalize(requested))
++    }
++}
++
++internal val LocalDesktopReadingPercent = staticCompositionLocalOf { 100 }
++
++@Composable
++internal fun DesktopReadingContent(content: @Composable () -> Unit) {
++    val native = LocalDensity.current
++    val size = LocalWindowInfo.current.containerSize
++    val effective = if (MeloXSettingsRuntime.desktopLayoutEnabled) {
++        DesktopReadingScale.fittedPercent(DesktopReadingScale.percent,
++            size.width / native.density, size.height / native.density)
++    } else 100
++    val scale = effective / 100f
++    val scaled = remember(native, effective) {
++        if (effective == 100) native else Density(native.density * scale, native.fontScale)
++    }
++    // The real caption lives above this subtree and is still 34 native dp high.
++    CompositionLocalProvider(
++        LocalDensity provides scaled,
++        LocalMeloXCaptionInset provides LocalMeloXCaptionInset.current / scale,
++        LocalDesktopReadingPercent provides effective,
++        content = content,
++    )
++}
+diff --git a/desktop/src/desktopTest/kotlin/melox/ui/desktop/DesktopReadingScaleTest.kt b/desktop/src/desktopTest/kotlin/melox/ui/desktop/DesktopReadingScaleTest.kt
+new file mode 100644
+--- /dev/null
++++ b/desktop/src/desktopTest/kotlin/melox/ui/desktop/DesktopReadingScaleTest.kt
+@@ -0,0 +1,58 @@
++package melox.ui.desktop
++
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertTrue
++import melox.settings.DesktopShellGeometry
++import melox.settings.DesktopShellLayoutMode
++import melox.settings.DesktopShellSize
++
++class DesktopReadingScaleTest {
++    private val automatic = DesktopShellLayoutMode.Automatic
++
++    @Test fun preferenceOnlyAcceptsDisplayedChoices() {
++        assertEquals(150, DesktopReadingScale.DEFAULT)
++        for (value in listOf(100, 150, 175)) assertEquals(value, DesktopReadingScale.normalize(value))
++        for (value in listOf(-10, 0, 170, 250, Int.MAX_VALUE)) assertEquals(150, DesktopReadingScale.normalize(value))
++    }
++
++    @Test fun mainWindowAndSmallerScreens() {
++        val area = DesktopShellSize(3440f, 1406f)
++        assertEquals(DesktopShellSize(1600f, 1000f), DesktopReadingScale.launchSize(automatic, area, 150))
++        assertEquals(DesktopShellSize(1800f, 1120f), DesktopReadingScale.launchSize(automatic, area, 175))
++        assertEquals(DesktopShellSize(1280f, 800f), DesktopReadingScale.launchSize(automatic, area, 100))
++        assertEquals(DesktopShellSize(1440f, 1000f),
++            DesktopReadingScale.launchSize(automatic, DesktopShellSize(1440f, 2500f), 150))
++        for (small in listOf(null, DesktopShellSize(800f, 540f), DesktopShellSize(0f, 0f),
++            DesktopShellSize(Float.NaN, 830f))) {
++            assertEquals(DesktopShellGeometry.initialSize(automatic, small),
++                DesktopReadingScale.launchSize(automatic, small, 150))
++        }
++        assertEquals(DesktopShellSize(427f, 924f),
++            DesktopReadingScale.launchSize(DesktopShellLayoutMode.Compact, area, 150))
++    }
++
++    @Test fun selectedZoomIsCappedWithoutChangingWindowMode() {
++        assertEquals(150, DesktopReadingScale.fittedPercent(150, 1600f, 1000f))
++        assertEquals(150, DesktopReadingScale.fittedPercent(150, 3440f, 1440f))
++        assertEquals(125, DesktopReadingScale.fittedPercent(150, 1280f, 800f))
++        assertEquals(145, DesktopReadingScale.fittedPercent(150, 1440f, 2560f))
++        assertEquals(175, DesktopReadingScale.fittedPercent(175, 1800f, 1120f))
++        assertEquals(100, DesktopReadingScale.fittedPercent(150, 0f, 0f))
++        assertEquals(100, DesktopReadingScale.fittedPercent(150, Float.NaN, 800f))
++        for (limit in DesktopReadingScale.choices) {
++            for (height in listOf(510, 540, 630, 660, 768, 800, 1000, 1080, 1440, 2560)) {
++                var last = 100
++                for (width in 940..3500 step 13) {
++                    val value = DesktopReadingScale.fittedPercent(limit, width.toFloat(), height.toFloat())
++                    assertTrue(value in last..limit && value % 5 == 0)
++                    if (value > 100) {
++                        assertTrue(width * 100 >= value * 980)
++                        assertTrue((height - 34) * 100 >= value * 600)
++                    }
++                    last = value
++                }
++            }
++        }
++    }
++}
+diff --git a/shared/src/desktopTest/kotlin/melox/layout/MeloXDesktopReadingGeometryTest.kt b/shared/src/desktopTest/kotlin/melox/layout/MeloXDesktopReadingGeometryTest.kt
+new file mode 100644
+--- /dev/null
++++ b/shared/src/desktopTest/kotlin/melox/layout/MeloXDesktopReadingGeometryTest.kt
+@@ -0,0 +1,63 @@
++package melox.layout
++
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertTrue
++import kotlin.math.roundToInt
++
++class MeloXDesktopReadingGeometryTest {
++    private fun size(w: Float) = meloXDesktopLyricsFontSize(w, compact = false, smooth = true)
++
++    @Test fun fullPlayerKeepsThePreviewAnchorsAndCompactStaysSmall() {
++        for ((width, expected) in listOf(300f to 24f, 450f to 30f, 582.4f to 38f, 728f to 50f,
++            1050f to 64f, 1340f to 72f, 1860f to 72f)) {
++            assertEquals(expected, size(width), .001f)
++            assertEquals(24f, meloXDesktopLyricsFontSize(width, compact = true, smooth = true))
++        }
++        assertEquals(24f, size(Float.NaN))
++        assertEquals(24f, size(0f))
++    }
++
++    @Test fun textDoesNotJumpAtTheOldBreakpoints() {
++        var last = size(0f)
++        for (x in 1..2200) {
++            val current = size(x.toFloat())
++            assertTrue(current in 24f..72f)
++            assertTrue(current >= last && current - last <= .084f, "Width $x: $last -> $current")
++            last = current
++        }
++    }
++
++    @Test fun ultrawideArtMovesInWithoutMovingLyricsOrControlsVertically() {
++        val original = MeloXDesktopPlayerGeometry(3440f, 1440f)
++        val fitted = MeloXDesktopPlayerGeometry(3440f, 1440f, fitWideScreen = true)
++        assertEquals(204.8f, fitted.playerLeading - original.playerLeading, .01f)
++        assertEquals(1720f, fitted.panelLeading)
++        assertEquals(1440f, fitted.width - fitted.panelLeading - fitted.panelTrailing)
++        assertEquals(original.lyricsFocusOffset, fitted.lyricsFocusOffset)
++        assertEquals(original.artworkSize, fitted.artworkSize)
++        assertEquals(original.playerWidth, fitted.playerWidth)
++    }
++
++    @Test fun desktopResizingKeepsTheArtworkAndPanelSeparate() {
++        for (height in listOf(506f, 560f, 600f, 766f, 966f, 1080f, 1406f, 1440f, 2560f)) {
++            for (width in 940..5120 step 11) {
++                val g = MeloXDesktopPlayerGeometry(width.toFloat(), height, fitWideScreen = true)
++                assertTrue(g.playerLeading >= 0f)
++                assertTrue(g.playerLeading + g.playerWidth <= g.panelLeading)
++                val rightEdge = g.playerLeading + (g.playerWidth + g.artworkSize / .74f) / 2
++                assertTrue(rightEdge < g.panelLeading)
++                assertTrue(g.width - g.panelLeading - g.panelTrailing in 1f..height + .01f)
++                assertEquals(g.width / 2, g.panelLeading)
++            }
++        }
++    }
++
++    @Test fun mainWindowAndFullScreenMatchTheSelectedLyricSettings() {
++        for ((window, expected) in listOf((1280 to 800) to 44, (1600 to 1000) to 58, (3440 to 1440) to 84)) {
++            val g = MeloXDesktopPlayerGeometry(window.first.toFloat(), window.second - 34f, fitWideScreen = true)
++            val focusSize = size(g.width - g.panelLeading - g.panelTrailing) * 1.12f * 1.04f
++            assertEquals(expected, focusSize.roundToInt())
++        }
++    }
++}

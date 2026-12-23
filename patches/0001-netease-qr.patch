@@ -1,0 +1,535 @@
+Subject: [PATCH 1/5] Add an isolated official WebKitGTK sign-in flow for NetEase
+Modified: 2026-12-23 by 1aStlY with Codex
+License: GPL-3.0-only
+Base: MeloX-Third/MeloX-Linux a9879162592bb86398d440a6956e0e64a78e51b2
+
+diff --git a/desktop/src/desktopMain/kotlin/melox/Main.kt b/desktop/src/desktopMain/kotlin/melox/Main.kt
+index 723e5e8..0a390c7 100755
+--- a/desktop/src/desktopMain/kotlin/melox/Main.kt
++++ b/desktop/src/desktopMain/kotlin/melox/Main.kt
+@@ -17,7 +17,7 @@ import java.io.StringWriter
+ import java.text.SimpleDateFormat
+ import java.util.Date
+ 
+-fun main() {
++fun main(args: Array<String>) {
+     melox.platform.logInfo("MeloXStartup", "commit=${MeloXBuildConfig.BUILD_COMMIT} pid=${ProcessHandle.current().pid()} os=${System.getProperty("os.name")} ${System.getProperty("os.version")} arch=${System.getProperty("os.arch")} java=${System.getProperty("java.version")}")
+     Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+         val sw = StringWriter()
+@@ -170,7 +170,7 @@ fun main() {
+                     melox.ui.player.LocalMeloXWindowForeground provides (windowVisible && focused && !windowState.isMinimized),
+                     melox.ui.player.LocalMeloXImmersiveWindowOwner provides immersiveOwner,
+                 ) {
+-                    MeloXApp(onExit = quitApplication)
++                    MeloXApp(openNeteaseLogin = "--netease-login" in args, onExit = quitApplication)
+                 }
+             }
+             if (melox.settings.MeloXSettingsRuntime.floatingLyricsEnabled) melox.ui.screens.FloatingLyricsWindow()
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/MeloXApp.kt b/desktop/src/desktopMain/kotlin/melox/ui/MeloXApp.kt
+index 85285b7..a728c3a 100755
+--- a/desktop/src/desktopMain/kotlin/melox/ui/MeloXApp.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/MeloXApp.kt
+@@ -112,7 +112,7 @@ private fun playerAutomaticFractionSpec() = tween<Float>(
+ 
+ @OptIn(ExperimentalSharedTransitionApi::class)
+ @Composable
+-fun MeloXApp(onExit: () -> Unit = { kotlin.system.exitProcess(0) }) {
++fun MeloXApp(openNeteaseLogin: Boolean = false, onExit: () -> Unit = { kotlin.system.exitProcess(0) }) {
+     val onboarding = remember { melox.legal.MeloXOnboardingSession() }
+     LaunchedEffect(Unit) {
+         androidx.compose.runtime.withFrameNanos { }
+@@ -146,9 +146,10 @@ fun MeloXApp(onExit: () -> Unit = { kotlin.system.exitProcess(0) }) {
+     fun selectDesktopLibraryPage(page: String?) {
+         desktopLibraryRoute = desktopLibraryRoute.selectLibrary(page, appearance)
+     }
+-    var onboardingLoginPending by remember { mutableStateOf(false) }
+-    LaunchedEffect(onboarding.stage, onboardingLoginPending) {
+-        if (onboarding.stage == melox.legal.MeloXOnboardingStage.Complete && onboardingLoginPending) {
++    var onboardingLoginPending by remember { mutableStateOf(openNeteaseLogin) }
++    LaunchedEffect(onboarding.stage, onboardingLoginPending, tabRestored) {
++        if (tabRestored && onboarding.stage == melox.legal.MeloXOnboardingStage.Complete && onboardingLoginPending) {
++            selectedTab = AppTab.Settings
+             settingsRouteRequest = "NeteaseLogin"
+             onboardingLoginPending = false
+         }
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopLogin.kt b/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopLogin.kt
+index 9deea8a..75e5954 100755
+--- a/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopLogin.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopLogin.kt
+@@ -36,16 +36,11 @@ import melox.ui.foundation.MeloXSymbolIcon
+ import melox.ui.legal.pinnedString
+ import melox.ui.theme.MeloXDesktopTextFontFamily
+ 
+-private enum class DesktopLoginMethod { Phone, ClientCookie }
++private enum class DesktopLoginMethod { Qr, Phone, ClientCookie }
+ 
+-/**
+- * Windows equivalent of DesktopLoginView's 880x680 direct-connection sheet.
+- * macOS embeds WKWebView; Windows has no shipped browser engine, so this sheet
+- * uses the real NetEase SMS login or the official client's encrypted cookie.
+- */
+ @Composable
+ internal fun MeloXDesktopLogin(onCancel: () -> Unit, onLoggedIn: (String) -> Unit) {
+-    var method by remember { mutableStateOf(DesktopLoginMethod.Phone) }
++    var method by remember { mutableStateOf(if (NeteaseWebSignIn.supported) DesktopLoginMethod.Qr else DesktopLoginMethod.Phone) }
+     var phone by remember { mutableStateOf("") }
+     var code by remember { mutableStateOf("") }
+     var busy by remember { mutableStateOf(false) }
+@@ -73,7 +68,7 @@ internal fun MeloXDesktopLogin(onCancel: () -> Unit, onLoggedIn: (String) -> Uni
+                         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally,
+                             verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                             Text(desktopString("ui.account.login_netease"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+-                            Text(desktopString("ui.desktop.login.direct_connection"), fontSize = 11.sp,
++                            Text(desktopPlatformString("login_connection"), fontSize = 11.sp,
+                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                         }
+                         Box(Modifier.width(44.dp), contentAlignment = Alignment.Center) {
+@@ -84,8 +79,11 @@ internal fun MeloXDesktopLogin(onCancel: () -> Unit, onLoggedIn: (String) -> Uni
+                     Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.Center) {
+                         Row(Modifier.width(360.dp).height(28.dp).clip(RoundedCornerShape(6.dp))
+                             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f)).padding(2.dp)) {
+-                            listOf(DesktopLoginMethod.Phone to desktopPlatformString("login_phone"),
+-                                DesktopLoginMethod.ClientCookie to desktopPlatformString("login_client_cookie")).forEach { (value, key) ->
++                            buildList {
++                                if (NeteaseWebSignIn.supported) add(DesktopLoginMethod.Qr to desktopPlatformString("login_qr"))
++                                add(DesktopLoginMethod.Phone to desktopPlatformString("login_phone"))
++                                if (reader.isSupported) add(DesktopLoginMethod.ClientCookie to desktopPlatformString("login_client_cookie"))
++                            }.forEach { (value, key) ->
+                                 Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp))
+                                     .background(if (method == value) MaterialTheme.colorScheme.surface else Color.Transparent)
+                                     .clickable(enabled = !busy) { method = value; message = null }
+@@ -95,8 +93,10 @@ internal fun MeloXDesktopLogin(onCancel: () -> Unit, onLoggedIn: (String) -> Uni
+                             }
+                         }
+                     }
+-                    Box(Modifier.fillMaxSize().padding(horizontal = 120.dp, vertical = 34.dp)) {
+-                        if (method == DesktopLoginMethod.Phone) {
++                    Box(Modifier.fillMaxSize().padding(horizontal = if (this@BoxWithConstraints.maxWidth < 640.dp) 16.dp else 120.dp, vertical = 24.dp)) {
++                        if (method == DesktopLoginMethod.Qr) {
++                            NeteaseQrLoginPane(onLoggedIn)
++                        } else if (method == DesktopLoginMethod.Phone) {
+                             Column(Modifier.fillMaxWidth().widthIn(max = 420.dp).align(Alignment.TopCenter),
+                                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                 MaloXSymbolCentered(MeloXSymbol.Person, 54)
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopStrings.kt b/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopStrings.kt
+index 6b27b14..36b443f 100644
+--- a/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopStrings.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXDesktopStrings.kt
+@@ -121,6 +121,16 @@ internal fun desktopPlatformString(key: String): String {
+         "account_logout" -> if (chinese) "退出登录" else "Log Out"
+         "account_login" -> if (chinese) "登录" else "Log In"
+         "account_done" -> if (chinese) "完成" else "Done"
++        "login_qr" -> if (chinese) "扫码登录" else "Scan QR Code"
++        "login_connection" -> if (chinese) "直接连接网易云音乐" else "Connects directly to NetEase Cloud Music"
++        "qr_title" -> if (chinese) "在网易云音乐官网登录" else "Sign in on NetEase Cloud Music"
++        "qr_waiting" -> if (chinese) "请在新窗口扫码，手机确认后点击窗口顶部的「用于 MeloX」。" else "Scan the code in the new window, confirm on your phone, then select 用于 MeloX."
++        "qr_cancelled" -> if (chinese) "登录窗口已关闭。" else "The sign-in window was closed."
++        "qr_verifying" -> if (chinese) "正在验证网易云账号…" else "Verifying your NetEase account…"
++        "qr_error" -> if (chinese) "无法打开登录窗口，请检查 WebKitGTK 和网络连接。" else "Could not open the sign-in window. Check WebKitGTK and your connection."
++        "qr_profile_error" -> if (chinese) "官网已授权，但未能验证账号。请稍后重试。" else "The portal confirmed sign-in, but account verification failed. Try again later."
++        "qr_refresh" -> if (chinese) "重新打开登录窗口" else "Reopen sign-in window"
++        "qr_session_hint" -> if (chinese) "登录仅在本次运行期间有效，退出 MeloX 后需重新登录。" else "Sign in again after quitting MeloX on Linux."
+         "login_phone" -> if (chinese) "手机号" else "Phone"
+         "login_client_cookie" -> if (chinese) "本机客户端" else "Client Cookie"
+         "login_send_code" -> if (chinese) "获取验证码" else "Send Code"
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/screens/LoginScreen.kt b/desktop/src/desktopMain/kotlin/melox/ui/screens/LoginScreen.kt
+index d8fea14..a0e0668 100755
+--- a/desktop/src/desktopMain/kotlin/melox/ui/screens/LoginScreen.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/screens/LoginScreen.kt
+@@ -52,6 +52,7 @@ import melox.provider.qqmusic.QQMusicQrLoginMethod
+ import melox.provider.qqmusic.QQMusicQrLoginState
+ import melox.provider.qqmusic.QQMusicSessionStore
+ import melox.ui.navigation.MeloXNavState
++import melox.ui.desktop.NeteaseWebSignIn
+ import melox.ui.foundation.MeloXSymbol
+ import melox.ui.foundation.MeloXSymbolIcon
+ import melox.ui.theme.MeloXColors
+@@ -84,7 +85,7 @@ private fun LoginProvider.musicSource(): MusicSource = when (id) {
+ }
+ 
+ private val allProviders = listOf(
+-    LoginProvider("netease", "网易云音乐", Color(0xFFFF2442), "手机号登录 / 本机客户端"),
++    LoginProvider("netease", "网易云音乐", Color(0xFFFF2442), "扫码登录 / 手机号登录"),
+     LoginProvider("qq", "QQ音乐", Color(0xFF12B7F5), "扫码登录"),
+     LoginProvider("kugou", "酷狗音乐", Color(0xFF2CA2F9), "扫码登录"),
+     LoginProvider("kuwo", "酷我音乐", Color(0xFFFF6600), "手机号登录"),
+@@ -394,44 +395,35 @@ private fun LoginDialog(
+ @Composable
+ private fun NeteaseLoginForm(state: LoginScreenState, onLoginSuccess: (String) -> Unit) {
+     val phoneEnabled = remoteLoginCapability("netease_phone_login")
++    val hasClient = remember { NeteaseOfficialCookieReader().isSupported }
++    val tabs = buildList {
++        if (NeteaseWebSignIn.supported) add("扫码登录")
++        add("手机号登录")
++        if (hasClient) add("本机客户端")
++    }
+     Column {
+-        if (!phoneEnabled) Text("网易云手机号登录暂时停用，请稍后重试", color = MeloXColors.TextSecondary, fontSize = 13.sp)
+-        // Tab row
+         TabRow(
+             selectedTabIndex = state.dialogTab,
+             containerColor = MeloXColors.SurfaceVariant,
+             contentColor = MeloXColors.Primary,
+             indicator = {},
+         ) {
+-            Tab(
+-                selected = state.dialogTab == 0,
+-                onClick = { state.dialogTab = 0; state.dialogMessage = null },
+-                enabled = !state.dialogLoading,
+-                text = {
+-                    Text(
+-                        text = "手机号登录",
+-                        fontFamily = MeloXLanTingProFontFamily,
+-                        fontSize = 13.sp,
+-                    )
+-                },
+-            )
+-            Tab(
+-                selected = state.dialogTab == 1,
+-                onClick = { state.dialogTab = 1; state.dialogMessage = null },
+-                enabled = !state.dialogLoading,
+-                text = {
+-                    Text(
+-                        text = "本机客户端",
+-                        fontFamily = MeloXLanTingProFontFamily,
+-                        fontSize = 13.sp,
+-                    )
+-                },
+-            )
++            tabs.forEachIndexed { index, label ->
++                Tab(
++                    selected = state.dialogTab == index,
++                    onClick = { state.dialogTab = index; state.dialogMessage = null },
++                    enabled = !state.dialogLoading,
++                    text = { Text(label, fontFamily = MeloXLanTingProFontFamily, fontSize = 13.sp) },
++                )
++            }
+         }
+ 
+         Spacer(modifier = Modifier.height(12.dp))
+ 
+-        if (state.dialogTab == 0) {
++        if (NeteaseWebSignIn.supported && state.dialogTab == 0) {
++            melox.ui.desktop.NeteaseQrLoginPane(onLoginSuccess)
++        } else if (state.dialogTab == tabs.indexOf("手机号登录")) {
++            if (!phoneEnabled) Text("网易云手机号登录暂时停用，请使用扫码登录", color = MeloXColors.TextSecondary, fontSize = 13.sp)
+             // Phone login
+             OutlinedTextField(
+                 value = state.dialogInput,
+diff --git a/shared/src/commonMain/kotlin/melox/network/NeteasePhoneAuthClient.kt b/shared/src/commonMain/kotlin/melox/network/NeteasePhoneAuthClient.kt
+index e1c56b0..91e5a87 100755
+--- a/shared/src/commonMain/kotlin/melox/network/NeteasePhoneAuthClient.kt
++++ b/shared/src/commonMain/kotlin/melox/network/NeteasePhoneAuthClient.kt
+@@ -43,7 +43,7 @@ internal class NeteasePhoneAuthClient(
+         )
+         response.authError()?.let { throw IOException(it) }
+         if (!NeteaseSessionStore.containsMusicU(requestCookie)) {
+-            throw IOException("登录响应未包含有效会话，请使用网页登录或稍后重试")
++            throw IOException("登录响应未包含有效会话，请切换到扫码登录或稍后重试")
+         }
+         NeteaseSessionStore.normalizeCookie(requestCookie)
+     }
+@@ -83,7 +83,7 @@ internal fun neteasePhoneAuthError(response: JSONObject): String? {
+         code in 10001..10004 ||
+         hasChallengeField
+     if (hasRiskChallenge) {
+-        return "网易云要求额外安全验证，请使用网页登录完成验证"
++        return "网易云要求额外安全验证，请切换到「扫码登录」并在手机上确认"
+     }
+     return response.optString("message")
+         .ifBlank { response.optString("msg") }
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/desktop/NeteaseQrLoginPane.kt b/desktop/src/desktopMain/kotlin/melox/ui/desktop/NeteaseQrLoginPane.kt
+new file mode 100644
+index 0000000..894185a
+--- /dev/null
++++ b/desktop/src/desktopMain/kotlin/melox/ui/desktop/NeteaseQrLoginPane.kt
+@@ -0,0 +1,62 @@
++package melox.ui.desktop
++
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.text.style.TextAlign
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.ensureActive
++import melox.account.NeteaseSessionStore
++import melox.platform.logInfo
++
++@Composable
++internal fun NeteaseQrLoginPane(onLoggedIn: (String) -> Unit) {
++    var attempt by remember { mutableIntStateOf(0) }
++    var status by remember(attempt) { mutableStateOf("qr_waiting") }
++    val onSuccess by rememberUpdatedState(onLoggedIn)
++    LaunchedEffect(attempt) {
++        try {
++            val session = NeteaseWebSignIn.open()
++            if (session == null) {
++                status = "qr_cancelled"
++                return@LaunchedEffect
++            }
++            status = "qr_verifying"
++            val profile = NeteaseSessionStore().acceptAuthenticatedCookie(session).getOrThrow()
++            coroutineContext.ensureActive()
++            logInfo("NeteaseQrLogin", "Account verification completed")
++            onSuccess(profile.nickname)
++        } catch (cancelled: CancellationException) {
++            throw cancelled
++        } catch (e: Exception) {
++            logInfo("NeteaseQrLogin", "Failed stage=$status type=${e.javaClass.simpleName}")
++            status = if (status == "qr_verifying") "qr_profile_error" else "qr_error"
++        }
++    }
++    Column(
++        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("netease-qr-pane"),
++        horizontalAlignment = Alignment.CenterHorizontally,
++        verticalArrangement = Arrangement.spacedBy(16.dp),
++    ) {
++        Spacer(Modifier.height(18.dp))
++        Text(desktopPlatformString("qr_title"), fontSize = 18.sp, textAlign = TextAlign.Center)
++        Text(desktopPlatformString(status), fontSize = 14.sp, textAlign = TextAlign.Center)
++        if (status == "qr_verifying") {
++            CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 3.dp)
++        } else {
++            DesktopSettingsButton(desktopPlatformString("qr_refresh"),
++                Modifier.heightIn(min = 32.dp).testTag("netease-qr-refresh")) { attempt++ }
++        }
++        Text(desktopPlatformString("qr_session_hint"), fontSize = 12.sp,
++            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
++    }
++}
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/desktop/NeteaseWebSignIn.kt b/desktop/src/desktopMain/kotlin/melox/ui/desktop/NeteaseWebSignIn.kt
+new file mode 100644
+index 0000000..3342ea3
+--- /dev/null
++++ b/desktop/src/desktopMain/kotlin/melox/ui/desktop/NeteaseWebSignIn.kt
+@@ -0,0 +1,55 @@
++package melox.ui.desktop
++
++import java.io.IOException
++import kotlin.coroutines.resume
++import kotlin.coroutines.resumeWithException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.suspendCancellableCoroutine
++import kotlinx.coroutines.withContext
++import org.json.JSONObject
++
++/** Dedicated, ephemeral WebKitGTK portal. Never touches an existing browser profile. */
++internal object NeteaseWebSignIn {
++    val supported = System.getProperty("os.name") == "Linux" && java.io.File("/usr/bin/python3").canExecute()
++
++    suspend fun open(): String? = withContext(Dispatchers.IO) {
++        val script = checkNotNull(javaClass.getResourceAsStream("/netease_login.py"))
++            .bufferedReader().use { it.readText() }
++        suspendCancellableCoroutine { continuation ->
++            val process = ProcessBuilder("/usr/bin/python3", "-I", "-c", script)
++                .redirectError(ProcessBuilder.Redirect.DISCARD).start()
++            continuation.invokeOnCancellation { process.destroy() }
++            try {
++                val bytes = process.inputStream.use { it.readNBytes(16_385) }
++                val result = try {
++                    if (bytes.size > 16_384) throw IOException("Portal response too large")
++                    when (process.waitFor()) {
++                        0 -> parseSession(bytes.decodeToString())
++                        10 -> if (bytes.isEmpty()) null else throw IOException("Incomplete login")
++                        else -> throw IOException("Portal unavailable")
++                    }
++                } finally {
++                    bytes.fill(0)
++                }
++                continuation.resume(result)
++            } catch (failure: Exception) {
++                continuation.resumeWithException(failure)
++            } finally {
++                process.outputStream.close()
++                if (process.isAlive) process.destroy()
++            }
++        }
++    }
++
++    internal fun parseSession(payload: String): String {
++        val data = JSONObject(payload)
++        val fields = listOf("MUSIC_U", "__csrf").mapNotNull { name ->
++            val value = data.opt(name) as? String
++            if (name == "MUSIC_U" && value.isNullOrBlank()) throw IOException("Missing session")
++            if (value.isNullOrEmpty()) return@mapNotNull null
++            if (value.any { it !in '!'..'~' || it == ';' }) throw IOException("Invalid session")
++            "$name=$value"
++        }
++        return fields.joinToString("; ")
++    }
++}
+diff --git a/desktop/src/main/resources/netease_login.py b/desktop/src/main/resources/netease_login.py
+new file mode 100644
+index 0000000..b87375e
+--- /dev/null
++++ b/desktop/src/main/resources/netease_login.py
+@@ -0,0 +1,129 @@
++"""One ephemeral, dedicated WebKit view for an interactive MeloX login."""
++import json
++import os
++import stat
++import sys
++from urllib.parse import urlsplit
++
++import gi
++gi.require_version("Gtk", "3.0")
++gi.require_version("WebKit2", "4.1")
++from gi.repository import GLib, Gtk, WebKit2
++
++ORIGIN = "https://music.163.com/"
++# Only communicate with the parent app over its anonymous pipe. Never emit
++# a session on a terminal or into a file, even if run separately.
++if not stat.S_ISFIFO(os.fstat(1).st_mode):
++    sys.exit(2)
++reply = os.dup(1)
++os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
++context = WebKit2.WebContext.new_ephemeral()
++assert context.is_ephemeral()
++view = WebKit2.WebView.new_with_context(context)
++view.get_settings().set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
++view.get_settings().set_enable_developer_extras(False)
++manager = context.get_cookie_manager()
++window = Gtk.Window(title="MeloX  ·  网易云音乐官网登录")
++window.set_default_size(1110, 740)
++window.set_position(Gtk.WindowPosition.CENTER)
++layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
++bar = Gtk.Box(spacing=12, margin=12)
++label = Gtk.Label(label="music.163.com   ·   请用网易云音乐 App 扫码并在手机上确认", xalign=0)
++refresh = Gtk.Button(label="重新加载")
++accept = Gtk.Button(label="用于 MeloX")
++accept.get_style_context().add_class("suggested-action")
++accept.set_sensitive(False)
++bar.pack_start(label, True, True, 0)
++bar.pack_end(accept, False, False, 0)
++bar.pack_end(refresh, False, False, 0)
++layout.pack_start(bar, False, False, 0)
++layout.pack_start(view, True, True, 0)
++window.add(layout)
++window.connect("destroy", lambda *_: Gtk.main_quit())
++view.connect("permission-request", lambda _, request: request.deny() or True)
++context.connect("download-started", lambda _, download: download.cancel())
++view.connect("create", lambda *_: None)
++
++def on_portal():
++    uri = urlsplit(view.get_uri() or "")
++    return uri.scheme == "https" and uri.netloc == "music.163.com"
++
++def allow_navigation(_, decision, kind):
++    if kind == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
++        decision.ignore()
++        return True
++    if kind == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
++        dest = decision.get_navigation_action().get_request().get_uri()
++        parts = urlsplit(dest)
++        if dest != "about:blank" and (parts.scheme != "https" or
++            not (parts.hostname == "163.com" or (parts.hostname or "").endswith(".163.com"))):
++            decision.ignore()
++            return True
++    return False
++
++view.connect("decide-policy", allow_navigation)
++busy = False
++requested = False
++connected = False
++
++def checked(source, result):
++    global busy, requested, connected
++    busy = False
++    try:
++        # Only this fresh WebKit context is used. Do not access system profiles.
++        state = {c.get_name(): c.get_value() for c in source.get_cookies_finish(result)
++                 if c.get_name() in {"MUSIC_U", "__csrf"} and c.get_path() == "/"
++                 and c.get_domain().lstrip(".") == "music.163.com" and c.get_value()}
++    except GLib.Error:
++        state = {}
++    ready = bool(state.get("MUSIC_U")) and on_portal()
++    accept.set_sensitive(ready)
++    if ready:
++        label.set_text("music.163.com   ·   已登录。点击「用于 MeloX」授权本次运行使用此账号。")
++        if requested:
++            os.write(reply, json.dumps(state).encode("ascii"))
++            connected = True
++            Gtk.main_quit()
++    elif requested:
++        label.set_text("登录尚未完成，请在手机上确认后再试。")
++    requested = False
++
++def check_session(*_):
++    global busy
++    if on_portal() and not busy:
++        busy = True
++        manager.get_cookies(ORIGIN, None, checked)
++    return True
++
++def confirm(*_):
++    global requested
++    requested = True
++    check_session()
++
++def open_login(*_):
++    label.set_text("music.163.com   ·   请用网易云音乐 App 扫码并在手机上确认")
++    accept.set_sensitive(False)
++    view.load_uri(ORIGIN)
++
++def show_login():
++    if on_portal() and not accept.get_sensitive():
++        # Open the same official login dialog as a click on the navigation bar.
++        view.evaluate_javascript("""(() => {
++          if (location.origin !== 'https://music.163.com' || window.meloXOpened) return;
++          const link = document.querySelector('.m-tophead [data-action="login"]');
++          if (link) { window.meloXOpened = true; link.click(); }
++        })()""", -1, None, None, None, None)
++    return True
++
++accept.connect("clicked", confirm)
++refresh.connect("clicked", open_login)
++manager.connect("changed", check_session)
++view.connect("notify::uri", lambda *_: accept.set_sensitive(False))
++window.show_all()
++open_login()
++GLib.timeout_add(900, show_login)
++GLib.timeout_add(1500, check_session)
++GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, 0, GLib.IOCondition.HUP, lambda *_: Gtk.main_quit() or False)
++Gtk.main()
++os.close(reply)
++sys.exit(0 if connected else 10)
+diff --git a/desktop/src/desktopTest/kotlin/melox/ui/desktop/NeteaseWebSignInTest.kt b/desktop/src/desktopTest/kotlin/melox/ui/desktop/NeteaseWebSignInTest.kt
+new file mode 100644
+index 0000000..413049e
+--- /dev/null
++++ b/desktop/src/desktopTest/kotlin/melox/ui/desktop/NeteaseWebSignInTest.kt
+@@ -0,0 +1,25 @@
++package melox.ui.desktop
++
++import java.io.IOException
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertFailsWith
++
++class NeteaseWebSignInTest {
++    @Test fun acceptsOnlyTheRequiredFieldsFromThePortal() {
++        val result = NeteaseWebSignIn.parseSession(
++            """{"extra":"unrelated","MUSIC_U":"test%2Fdata==","__csrf":"test-csrf"}""",
++        )
++        assertEquals("MUSIC_U=test%2Fdata==; __csrf=test-csrf", result)
++        assertEquals("MUSIC_U=test", NeteaseWebSignIn.parseSession("""{"MUSIC_U":"test"}"""))
++    }
++
++    @Test fun rejectsMissingOrMalformedSessions() {
++        for (body in listOf(
++            """{}""", """{"MUSIC_U":null}""", """{"MUSIC_U":""}""",
++            """{"MUSIC_U":"test; unrelated=field"}""", """{"MUSIC_U":"test","__csrf":"a\nb"}""",
++        )) {
++            assertFailsWith<IOException> { NeteaseWebSignIn.parseSession(body) }
++        }
++    }
++}

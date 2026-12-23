@@ -1,0 +1,142 @@
+Subject: [PATCH 4/5] Use native Linux window decorations and account for client size
+Modified: 2026-12-23 by 1aStlY with Codex
+License: GPL-3.0-only
+Base: MeloX-Third/MeloX-Linux a9879162592bb86398d440a6956e0e64a78e51b2
+
+diff --git a/desktop/src/desktopMain/kotlin/melox/Main.kt b/desktop/src/desktopMain/kotlin/melox/Main.kt
+--- a/desktop/src/desktopMain/kotlin/melox/Main.kt
++++ b/desktop/src/desktopMain/kotlin/melox/Main.kt
+@@ -57,8 +57,9 @@
+         }.getOrNull()
+         DesktopReadingScale.load()
+         val launchSize = DesktopReadingScale.launchSize(DesktopShellLayoutPreference.mode, workArea, DesktopReadingScale.percent)
+         DesktopShellLayoutPreference.onWindowSize(launchSize, initial = true)
++        val nativeFrame = melox.ui.desktop.useNativeWindowFrame()
+         application {
+             androidx.compose.runtime.LaunchedEffect(Unit) {
+                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { melox.lan.MeloXLanRuntime.start() }
+                 while (true) {
+@@ -107,9 +108,10 @@
+             Window(
+                 title = "MeloX",
+                 state = windowState,
+                 visible = windowVisible,
+-                undecorated = true,
++                undecorated = !nativeFrame,
++                resizable = true,
+                 onCloseRequest = closeWindow,
+             ) {
+                 LaunchedEffect(windowVisible, restoreRequest) {
+                     if (windowVisible && restoreRequest > 0) { window.toFront(); window.requestFocus() }
+@@ -163,9 +165,9 @@
+                     }
+                 }
+                 val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+                 val chrome = androidx.compose.runtime.remember(window, windowState) {
+-                    melox.ui.desktop.MeloXWindowChrome(this, windowState) { currentClose() }
++                    if (nativeFrame) null else melox.ui.desktop.MeloXWindowChrome(this, windowState) { currentClose() }
+                 }
+                 androidx.compose.runtime.CompositionLocalProvider(
+                     melox.ui.desktop.LocalMeloXWindowChrome provides chrome,
+                     melox.ui.player.LocalMeloXDisplayAwakeOwner provides displayAwake,
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXWindowFrame.kt b/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXWindowFrame.kt
+--- a/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXWindowFrame.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/desktop/MeloXWindowFrame.kt
+@@ -44,8 +44,12 @@
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.launch
+ 
++/** Let the Linux WM own both the maximize state and the resize handles. */
++internal fun useNativeWindowFrame(os: String = System.getProperty("os.name", "")): Boolean =
++    os.equals("Linux", ignoreCase = true)
++
+ internal class MeloXWindowChrome(
+     val scope: FrameWindowScope,
+     val state: WindowState,
+     val onClose: () -> Unit,
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/desktop/DesktopReadingScale.kt b/desktop/src/desktopMain/kotlin/melox/ui/desktop/DesktopReadingScale.kt
+--- a/desktop/src/desktopMain/kotlin/melox/ui/desktop/DesktopReadingScale.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/desktop/DesktopReadingScale.kt
+@@ -48,11 +48,13 @@
+     }
+ 
+     // The desktop shell keeps its minimum usable area on a narrower display.
+     // Discrete steps avoid generating a new type scale on every pixel during a resize.
+-    fun fittedPercent(requested: Int, widthDp: Float, heightDp: Float): Int {
++    fun fittedPercent(requested: Int, widthDp: Float, heightDp: Float, nativeFrame: Boolean = false): Int {
+         if (!widthDp.isFinite() || !heightDp.isFinite() || widthDp <= 0f || heightDp <= 0f) return 100
+-        val limit = minOf(widthDp / DesktopShellGeometry.WideMinWidthDp, (heightDp - 34f) / 600f)
++        // LocalWindowInfo excludes the system title bar. Subtract only an in-app caption.
++        val contentHeight = if (nativeFrame) heightDp else heightDp - 34f
++        val limit = minOf(widthDp / DesktopShellGeometry.WideMinWidthDp, contentHeight / 600f)
+         return (floor(limit.coerceIn(1f, 1.75f) * 20f + .0001f).toInt() * 5).coerceAtMost(normalize(requested))
+     }
+ }
+ 
+@@ -63,15 +65,15 @@
+     val native = LocalDensity.current
+     val size = LocalWindowInfo.current.containerSize
+     val effective = if (MeloXSettingsRuntime.desktopLayoutEnabled) {
+         DesktopReadingScale.fittedPercent(DesktopReadingScale.percent,
+-            size.width / native.density, size.height / native.density)
++            size.width / native.density, size.height / native.density, nativeFrame = useNativeWindowFrame())
+     } else 100
+     val scale = effective / 100f
+     val scaled = remember(native, effective) {
+         if (effective == 100) native else Density(native.density * scale, native.fontScale)
+     }
+-    // The real caption lives above this subtree and is still 34 native dp high.
++    // An in-app caption is measured above this subtree. A native frame contributes no inset.
+     CompositionLocalProvider(
+         LocalDensity provides scaled,
+         LocalMeloXCaptionInset provides LocalMeloXCaptionInset.current / scale,
+         LocalDesktopReadingPercent provides effective,
+diff --git a/desktop/src/desktopMain/kotlin/melox/ui/screens/SettingsScreen.kt b/desktop/src/desktopMain/kotlin/melox/ui/screens/SettingsScreen.kt
+--- a/desktop/src/desktopMain/kotlin/melox/ui/screens/SettingsScreen.kt
++++ b/desktop/src/desktopMain/kotlin/melox/ui/screens/SettingsScreen.kt
+@@ -602,12 +602,14 @@
+             MeloXSettingsRuntime.closeToTrayEnabled, "setting-windows_close_to_tray",
+             subtitle = melox.ui.desktop.desktopPlatformString("tray_hint")) {
+             MeloXSettingsPreferences.setBoolean("windows_close_to_tray", it)
+         }
+-        SettingsExternalToggleRow(melox.ui.desktop.desktopPlatformString("caption_title"),
+-            MeloXSettingsRuntime.immersiveCaptionEnabled, "setting-windows_immersive_caption",
+-            subtitle = melox.ui.desktop.desktopPlatformString("caption_hint")) {
+-            MeloXSettingsPreferences.setBoolean("windows_immersive_caption", it)
++        if (!melox.ui.desktop.useNativeWindowFrame()) {
++            SettingsExternalToggleRow(melox.ui.desktop.desktopPlatformString("caption_title"),
++                MeloXSettingsRuntime.immersiveCaptionEnabled, "setting-windows_immersive_caption",
++                subtitle = melox.ui.desktop.desktopPlatformString("caption_hint")) {
++                MeloXSettingsPreferences.setBoolean("windows_immersive_caption", it)
++            }
+         }
+         SettingsChoice("settings_general_theme", "theme_mode", MeloXSettingsRuntime.themeMode,
+             listOf(MeloXThemeMode.System to pinnedString("settings_general_theme_system"), MeloXThemeMode.Light to pinnedString("settings_general_theme_light"),
+                 MeloXThemeMode.Dark to pinnedString("settings_general_theme_dark"))) { MeloXSettingsPreferences.setString("theme_mode", it.name) }
+diff --git a/desktop/src/desktopTest/kotlin/melox/ui/desktop/DesktopReadingScaleTest.kt b/desktop/src/desktopTest/kotlin/melox/ui/desktop/DesktopReadingScaleTest.kt
+--- a/desktop/src/desktopTest/kotlin/melox/ui/desktop/DesktopReadingScaleTest.kt
++++ b/desktop/src/desktopTest/kotlin/melox/ui/desktop/DesktopReadingScaleTest.kt
+@@ -31,8 +31,22 @@
+         assertEquals(DesktopShellSize(427f, 924f),
+             DesktopReadingScale.launchSize(DesktopShellLayoutMode.Compact, area, 150))
+     }
+ 
++    @Test fun nativeLinuxFrameDoesNotDuplicateTheAppCaption() {
++        assertTrue(useNativeWindowFrame("Linux"))
++        assertTrue(useNativeWindowFrame("linux"))
++        assertTrue(!useNativeWindowFrame("Windows 11"))
++        assertTrue(!useNativeWindowFrame("Mac OS X"))
++    }
++
++    @Test fun nativeFrameUsesTheEntireClientHeight() {
++        assertEquals(150, DesktopReadingScale.fittedPercent(150, 1600f, 963f, nativeFrame = true))
++        assertEquals(175, DesktopReadingScale.fittedPercent(175, 1800f, 1083f, nativeFrame = true))
++        assertEquals(125, DesktopReadingScale.fittedPercent(150, 1280f, 763f, nativeFrame = true))
++        assertEquals(145, DesktopReadingScale.fittedPercent(150, 1440f, 2491f, nativeFrame = true))
++    }
++
+     @Test fun selectedZoomIsCappedWithoutChangingWindowMode() {
+         assertEquals(150, DesktopReadingScale.fittedPercent(150, 1600f, 1000f))
+         assertEquals(150, DesktopReadingScale.fittedPercent(150, 3440f, 1440f))
+         assertEquals(125, DesktopReadingScale.fittedPercent(150, 1280f, 800f))
